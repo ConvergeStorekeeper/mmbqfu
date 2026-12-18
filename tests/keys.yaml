@@ -1,0 +1,587 @@
+# 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+name: okms-cli keys test suite
+description: Test the OKMS keys subcommand
+testcases:
+  - name: Create Keys
+    steps:
+      - name: Create an AES 256 key
+        type: okms-cmd
+        args: keys new --type oct --size 256 test-aes-1 --usage encrypt,decrypt,wrapKey,unwrapKey
+        assertions:
+          - result.code ShouldEqual 0
+        vars:
+          aesKeyId:
+            from: result.systemoutjson.id
+      - name: Create an RSA 2048 key pair
+        type: okms-cmd
+        args: keys new --type rsa --size 2048 test-rsa-1 --usage sign,verify
+        assertions:
+          - result.code ShouldEqual 0
+        vars:
+          rsaKeyId:
+            from: result.systemoutjson.id
+      - name: Create an ECDSA P-256 key pair
+        type: okms-cmd
+        args: keys new --type ec --curve P-256 test-ecdsa-1 --usage sign,verify
+        assertions:
+          - result.code ShouldEqual 0
+        vars:
+          ecKeyId:
+            from: result.systemoutjson.id
+      - name: Get the {{ .value.kind }} keys
+        type: okms-cmd
+        range:
+          - keyId: "{{ .Create-Keys.aesKeyId }}"
+            kind: AES
+          - keyId: "{{ .Create-Keys.rsaKeyId }}"
+            kind: RSA
+          - keyId: "{{ .Create-Keys.ecKeyId }}"
+            kind: ECDSA
+        args: keys get {{ .value.keyId }}
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemoutjson.id ShouldEqual {{ .value.keyId }}
+          - result.systemoutjson.attributes.extractable ShouldEqual false
+          - result.systemoutjson.attributes.sensitive ShouldEqual true
+          - result.systemoutjson.attributes.never_extractable ShouldEqual true
+          - result.systemoutjson.attributes.always_sensitive ShouldEqual true
+      - name: List the keys and check {{ .value.kind }}
+        type: okms-cmd
+        range:
+          - keyId: "{{ .Create-Keys.aesKeyId }}"
+            kind: AES
+          - keyId: "{{ .Create-Keys.rsaKeyId }}"
+            kind: RSA
+          - keyId: "{{ .Create-Keys.ecKeyId }}"
+            kind: ECDSA
+        args: keys ls
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemoutjson.objects_list ShouldJSONContainWithKey id {{ .value.keyId }}
+
+  - name: Update key
+    steps:
+      - name: Check AES key current name
+        type: okms-cmd
+        args: keys get {{ .Create-Keys.aesKeyId }}
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemoutjson.name ShouldEqual "test-aes-1"
+      - name: Update AES key name
+        type: okms-cmd
+        args: keys update {{ .Create-Keys.aesKeyId }} --name test-aes-1-updated
+      - name: Check AES key new name
+        type: okms-cmd
+        args: keys get {{ .Create-Keys.aesKeyId }}
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemoutjson.name ShouldEqual "test-aes-1-updated"
+
+  - name: Activate and Deactivate
+    steps:
+      - name: Check AES key is active
+        type: okms-cmd
+        args: keys get {{ .Create-Keys.aesKeyId }}
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemoutjson.attributes.state ShouldEqual "active"
+      - name: Try activate AES key
+        type: okms-cmd
+        args: keys activate {{ .Create-Keys.aesKeyId }}
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Deactivate AES key
+        type: okms-cmd
+        args: keys deactivate {{ .Create-Keys.aesKeyId }}
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Check AES key is deactivated
+        type: okms-cmd
+        args: keys get {{ .Create-Keys.aesKeyId }}
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemoutjson.attributes.state ShouldEqual "deactivated"
+      - name: Compromise AES key
+        type: okms-cmd
+        args: keys deactivate {{ .Create-Keys.aesKeyId }} --reason key_compromise
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Check AES key is compromised
+        type: okms-cmd
+        args: keys get {{ .Create-Keys.aesKeyId }}
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemoutjson.attributes.state ShouldEqual "compromised"
+          - result.systemoutjson.attributes.compromise_date ShouldNotBeNil
+      - name: Reactivate AES key
+        type: okms-cmd
+        args: keys activate {{ .Create-Keys.aesKeyId }}
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Check AES key is active
+        type: okms-cmd
+        args: keys get {{ .Create-Keys.aesKeyId }}
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemoutjson.attributes.state ShouldEqual "active"
+          - result.systemoutjson.attributes.compromise_date ShouldBeNil
+
+  - name: AES Encryption
+    steps:
+      - name: Encrypt data
+        type: okms-cmd
+        args: keys encrypt {{ .Create-Keys.aesKeyId }} "Hello World !!!"
+        assertions:
+          - result.code ShouldEqual 0
+        vars:
+          ciphertext:
+            from: result.systemoutjson
+      - name: Decrypt data
+        type: okms-cmd
+        args: keys decrypt {{ .Create-Keys.aesKeyId }} {{ .ciphertext }}
+        format: text
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemout ShouldEqual "Hello World !!!"
+
+  - name: Data Keys
+    steps:
+      - name: Generate data key
+        type: okms-cmd
+        args: keys datakey new {{ .Create-Keys.aesKeyId }} --name test-dk --size 256
+        vars:
+          plainDatakey:
+            from: result.systemoutjson.plain
+          cipherDatakey:
+            from: result.systemoutjson.encrypted
+        assertions:
+          - result.code ShouldEqual 0
+
+      - name: Decrypt data key
+        type: okms-cmd
+        args: keys datakey decrypt {{ .Create-Keys.aesKeyId }} "{{ .cipherDatakey }}"
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemoutjson ShouldEqual {{ .plainDatakey }}
+
+  - name: AEAD streaming encryption
+    steps:
+      - name: Create large file
+        script: mkdir -p ./data && dd if=/dev/urandom of=./data/plain.bin bs=51200 count=10000
+      - name: Checksum file
+        script: sha256sum ./data/plain.bin > data/checksum.txt
+      - name: Encrypt file
+        type: okms-cmd
+        args: keys encrypt --dk {{ .Create-Keys.aesKeyId }} @./data/plain.bin data/encrypted.out
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Decrypt file
+        type: okms-cmd
+        args: keys decrypt --dk {{ .Create-Keys.aesKeyId }} @data/encrypted.out ./data/plain.bin
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Verify decrypted output
+        script: sha256sum -c data/checksum.txt
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Cleanup files
+        script: rm -Rf ./data
+
+  - name: Asymmetric RSA signature
+    steps:
+      - name: Sign RS256
+        type: okms-cmd
+        args: keys sign --alg RS256 {{ .Create-Keys.rsaKeyId }} "hello world !!!"
+        vars:
+          signature:
+            from: result.systemoutjson
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Verify RS256
+        type: okms-cmd
+        args: keys verify --alg RS256 {{ .Create-Keys.rsaKeyId }} "hello world !!!" {{ .signature }}
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Local verify RS256
+        type: okms-cmd
+        args: keys verify --alg RS256 --local {{ .Create-Keys.rsaKeyId }} "hello world !!!" {{ .signature }}
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Sign PS256
+        type: okms-cmd
+        args: keys sign --alg PS256 {{ .Create-Keys.rsaKeyId }} "hello world !!!"
+        vars:
+          signature:
+            from: result.systemoutjson
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Verify PS256
+        type: okms-cmd
+        args: keys verify --alg PS256 {{ .Create-Keys.rsaKeyId }} "hello world !!!" {{ .signature }}
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemoutjson ShouldJSONEqual true
+      - name: Local verify PS256
+        type: okms-cmd
+        args: keys verify --alg PS256 --local {{ .Create-Keys.rsaKeyId }} "hello world !!!" {{ .signature }}
+        assertions:
+          - result.code ShouldEqual 0
+          # - result.systemoutjson ShouldJSONEqual true
+
+      - name: Verify wrong alg ES256
+        type: okms-cmd
+        args: keys verify --alg ES256 {{ .Create-Keys.rsaKeyId }} "hello world !!!" {{ .signature }}
+        assertions:
+          - result.code ShouldEqual 1
+      - name: Verify RS256 failure
+        type: okms-cmd
+        args: keys verify --alg RS256 {{ .Create-Keys.rsaKeyId }} "hello world !!!" "YmFkIHNpZ25hdHVyZQo="
+        assertions:
+          - result.code ShouldEqual 1
+          - result.systemoutjson ShouldJSONEqual false
+
+  - name: Asymmetric ECDSA signature
+    steps:
+      - name: Sign ES256
+        type: okms-cmd
+        args: keys sign --alg ES256 {{ .Create-Keys.ecKeyId }} "hello world !!!"
+        vars:
+          signature:
+            from: result.systemoutjson
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Verify ES256
+        type: okms-cmd
+        args: keys verify --alg ES256 {{ .Create-Keys.ecKeyId }} "hello world !!!" {{ .signature }}
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Local verify ES256
+        type: okms-cmd
+        args: keys verify --alg ES256 --local {{ .Create-Keys.ecKeyId }} "hello world !!!" {{ .signature }}
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Sign ES256
+        type: okms-cmd
+        args: keys sign --alg ES256 {{ .Create-Keys.ecKeyId }} "hello world !!!"
+        vars:
+          signature:
+            from: result.systemoutjson
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Verify ES256
+        type: okms-cmd
+        args: keys verify --alg ES256 {{ .Create-Keys.ecKeyId }} "hello world !!!" {{ .signature }}
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemoutjson ShouldJSONEqual true
+      - name: Local verify ES256
+        type: okms-cmd
+        args: keys verify --alg ES256 --local {{ .Create-Keys.ecKeyId }} "hello world !!!" {{ .signature }}
+        assertions:
+          - result.code ShouldEqual 0
+          # - result.systemoutjson ShouldJSONEqual true
+
+      - name: Verify wrong alg ES384
+        type: okms-cmd
+        args: keys verify --alg ES384 {{ .Create-Keys.ecKeyId }} "hello world !!!" {{ .signature }}
+        assertions:
+          - result.code ShouldEqual 1
+      - name: Verify ES256 failure
+        type: okms-cmd
+        args: keys verify --alg ES256 {{ .Create-Keys.ecKeyId }} "hello world !!!" "YmFkIHNpZ25hdHVyZQo="
+        assertions:
+          - result.code ShouldEqual 1
+          - result.systemoutjson ShouldJSONEqual false
+  - name: Key export
+    steps:
+      - name: Export AES
+        type: okms-cmd
+        format: text
+        args: keys export {{ .Create-Keys.aesKeyId }}
+        assertions:
+          - result.code ShouldEqual 1
+      - name: Export RSA to PKCS1
+        type: okms-cmd
+        format: text
+        args: keys export {{ .Create-Keys.rsaKeyId }} --format pkcs1
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemout ShouldStartWith "-----BEGIN RSA PUBLIC KEY-----"
+          - result.systemout ShouldEndWith "-----END RSA PUBLIC KEY-----"
+      - name: Export RSA to SPKI/PKIX
+        type: okms-cmd
+        format: text
+        args: keys export {{ .Create-Keys.rsaKeyId }} --format pkix
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemout ShouldStartWith "-----BEGIN PUBLIC KEY-----"
+          - result.systemout ShouldEndWith "-----END PUBLIC KEY-----"
+      - name: Export RSA to OpenSSH
+        type: okms-cmd
+        format: text
+        args: keys export {{ .Create-Keys.rsaKeyId }} --format openssh
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemout ShouldStartWith "ssh-rsa "
+      - name: Export ECDSA to PKCS1
+        type: okms-cmd
+        format: text
+        args: keys export {{ .Create-Keys.ecKeyId }} --format pkcs1
+        assertions:
+          - result.code ShouldEqual 1
+      - name: Export ECDSA to SPKI/PKIX
+        type: okms-cmd
+        format: text
+        args: keys export {{ .Create-Keys.ecKeyId }} --format pkix
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemout ShouldStartWith "-----BEGIN PUBLIC KEY-----"
+          - result.systemout ShouldEndWith "-----END PUBLIC KEY-----"
+      - name: Export ECDSA to OpenSSH
+        type: okms-cmd
+        format: text
+        args: keys export {{ .Create-Keys.ecKeyId }} --format openssh
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemout ShouldStartWith "ecdsa-sha2-nistp256 "
+
+  - name: Key import
+    steps:
+      - name: Import AES key
+        type: okms-cmd
+        args: keys import --usage encrypt,decrypt --symmetric test-import-aes YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE=
+        assertions:
+          - result.code ShouldEqual 0
+        vars:
+          toDeleteAesKeyId:
+            from: result.systemoutjson.id
+      - name: Import RSA PKCS1 key
+        type: okms-cmd
+        args: keys import --usage sign,verify test-import-rsa-pkcs1 @testdata/rsa_pkcs1.priv.pem
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Import RSA PKCS8 key
+        type: okms-cmd
+        args: keys import --usage sign,verify test-import-rsa-pkcs8 @testdata/rsa_pkcs8.priv.pem
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Import RSA openssh key
+        type: okms-cmd
+        args: keys import --usage sign,verify test-import-rsa-ssh @testdata/rsa_ssh.priv.pem
+        assertions:
+          - result.code ShouldEqual 0
+
+      - name: Import ECDSA SEC1 key
+        type: okms-cmd
+        args: keys import --usage sign,verify test-import-ecdsa-sec1 @testdata/ecdsa_sec1.priv.pem
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Import ECDSA PKCS8 key
+        type: okms-cmd
+        args: keys import --usage sign,verify test-import-ecdsa-pkcs8 @testdata/ecdsa_pkcs8.priv.pem
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Import ECDSA openssh key
+        type: okms-cmd
+        args: keys import --usage sign,verify test-import-ecdsa-ssh @testdata/ecdsa_ssh.priv.pem
+        assertions:
+          - result.code ShouldEqual 0
+
+      - name: Import RSA public key
+        type: okms-cmd
+        args: keys import --usage wrapKey test-import-rsa-pub @testdata/rsa_x509.pub.pem
+        assertions:
+          - result.code ShouldEqual 0
+
+  - name: Wrapped key export and import
+    steps:
+      - name: Create the transport (wrapping) RSA key
+        type: okms-cmd
+        args: keys new --type rsa --size 2048 test-transport --usage wrapKey,unwrapKey
+        assertions:
+          - result.code ShouldEqual 0
+        vars:
+          wrapKeyId:
+            from: result.systemoutjson.id
+      - name: Create an extractable AES key to export
+        type: okms-cmd
+        args: keys new --type oct --size 256 test-wrap-src --usage encrypt,decrypt,wrapKey,unwrapKey --extractable
+        assertions:
+          - result.code ShouldEqual 0
+        vars:
+          srcKeyId:
+            from: result.systemoutjson.id
+      - name: Get wrapped key in RAW format
+        type: okms-cmd
+        format: text
+        args: keys export {{ .srcKeyId }} --wrapping-key-id {{ .wrapKeyId }} --wrapped-key-format RAW
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemout ShouldNotBeEmpty
+        vars:
+          rawCiphertext:
+            from: result.systemout
+      - name: Import wrapped RAW key
+        type: okms-cmd
+        info: response time is {{.result.timeseconds}} and response code is {{.result.code}} result is {{.result}}
+        args: keys import --usage encrypt,decrypt test-import-wrapped-raw {{ .rawCiphertext }} --wrapping-key-id {{ .wrapKeyId }} --wrapped-key-format RAW
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Get wrapped key in JWK format
+        type: okms-cmd
+        format: text
+        info: response time is {{.result.timeseconds}} and response code is {{.result.code}} result is {{.result}}
+        args: keys export {{ .srcKeyId }} --wrapping-key-id {{ .wrapKeyId }} --wrapped-key-format JWK
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemout ShouldNotBeEmpty
+        vars:
+          jwkCiphertext:
+            from: result.systemout
+      - name: Import wrapped JWK key
+        type: okms-cmd
+        info: response time is {{.result.timeseconds}} and response code is {{.result.code}} result is {{.result}}
+        args: keys import --usage encrypt,decrypt,wrapKey,unwrapKey test-import-wrapped-jwk {{ .jwkCiphertext }} --wrapping-key-id {{ .wrapKeyId }} --wrapped-key-format JWK
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Create an extractable RSA key to export
+        type: okms-cmd
+        info: response time is {{.result.timeseconds}} and response code is {{.result.code}} result is {{.result}}
+        args: keys new --type rsa --size 2048 test-wrap-src-rsa --usage sign,verify --extractable
+        assertions:
+          - result.code ShouldEqual 0
+        vars:
+          rsaSrcKeyId:
+            from: result.systemoutjson.id
+      - name: Get wrapped RSA key in PKCS8 format
+        type: okms-cmd
+        format: text
+        info: response time is {{.result.timeseconds}} and response code is {{.result.code}} result is {{.result}}
+        args: keys export {{ .rsaSrcKeyId }} --wrapping-key-id {{ .wrapKeyId }} --wrapped-key-format PKCS8
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemout ShouldNotBeEmpty
+        vars:
+          pkcs8Ciphertext:
+            from: result.systemout
+      - name: Import wrapped PKCS8 key
+        type: okms-cmd
+        info: response time is {{.result.timeseconds}} and response code is {{.result.code}} result is {{.result}}
+        args: keys import --usage sign,verify test-import-wrapped-pkcs8 {{ .pkcs8Ciphertext }} --wrapping-key-id {{ .wrapKeyId }} --wrapped-key-format PKCS8
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Get wrapped RSA key in PKCS1 format
+        type: okms-cmd
+        format: text
+        info: response time is {{.result.timeseconds}} and response code is {{.result.code}} result is {{.result}}
+        args: keys export {{ .rsaSrcKeyId }} --wrapping-key-id {{ .wrapKeyId }} --wrapped-key-format PKCS1
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemout ShouldNotBeEmpty
+        vars:
+          pkcs1Ciphertext:
+            from: result.systemout
+      - name: Import wrapped PKCS1 key
+        type: okms-cmd
+        info: response time is {{.result.timeseconds}} and response code is {{.result.code}} result is {{.result}}
+        args: keys import --usage sign,verify test-import-wrapped-pkcs1 {{ .pkcs1Ciphertext }} --wrapping-key-id {{ .wrapKeyId }} --wrapped-key-format PKCS1
+        assertions:
+          - result.code ShouldEqual 0
+
+  - name: Wrapped key export and import in HSM
+    steps:
+      - name: Create the HSM transport (wrapping) RSA key
+        type: okms-cmd
+        args: keys new --type rsa --size 2048 test-hsm-transport --usage wrapKey,unwrapKey --protectionLevel hsm
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemoutjson.protectionLevel ShouldEqual HSM
+        vars:
+          hsmWrapKeyId:
+            from: result.systemoutjson.id
+      - name: Create an extractable HSM AES key to export
+        type: okms-cmd
+        args: keys new --type oct --size 256 test-hsm-wrap-src --usage encrypt,decrypt --protectionLevel hsm --extractable
+        assertions:
+          - result.code ShouldEqual 0
+        vars:
+          hsmSrcKeyId:
+            from: result.systemoutjson.id
+      - name: Get wrapped HSM key, format omitted
+        type: okms-cmd
+        format: text
+        args: keys export {{ .hsmSrcKeyId }} --wrapping-key-id {{ .hsmWrapKeyId }}
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemout ShouldNotBeEmpty
+        vars:
+          hsmCiphertext:
+            from: result.systemout
+      - name: Import wrapped key in HSM without type
+        type: okms-cmd
+        args: keys import --usage encrypt,decrypt test-hsm-import-notype {{ .hsmCiphertext }} --wrapping-key-id {{ .hsmWrapKeyId }} --protectionLevel hsm
+        assertions:
+          - result.code ShouldEqual 1
+      - name: Import wrapped key in HSM, format omitted
+        type: okms-cmd
+        args: keys import --usage encrypt,decrypt test-hsm-import {{ .hsmCiphertext }} --wrapping-key-id {{ .hsmWrapKeyId }} --protectionLevel hsm --type oct
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemoutjson.protectionLevel ShouldEqual HSM
+      - name: Import RSA public key in HSM
+        type: okms-cmd
+        args: keys import --usage verify test-hsm-import-rsa-pub @testdata/rsa_x509.pub.pem --protectionLevel hsm
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemoutjson.protectionLevel ShouldEqual HSM
+      - name: Import wrapped key in HSM, RAW format
+        type: okms-cmd
+        args: keys import --usage encrypt,decrypt test-hsm-import-raw {{ .hsmCiphertext }} --wrapping-key-id {{ .hsmWrapKeyId }} --protectionLevel hsm --type oct --wrapped-key-format RAW --extractable=false
+        assertions:
+          - result.code ShouldEqual 0
+          - result.systemoutjson.protectionLevel ShouldEqual HSM
+
+  - name: Delete the keys
+    steps:
+      - name: Try delete active AES key
+        type: okms-cmd
+        args: keys delete {{ .Create-Keys.aesKeyId }}
+        assertions:
+          - result.code ShouldEqual 1
+      - name: Deactivate AES key
+        type: okms-cmd
+        args: keys deactivate {{ .Create-Keys.aesKeyId }}
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Delete deactivated AES key
+        type: okms-cmd
+        args: keys delete {{ .Create-Keys.aesKeyId }}
+        assertions:
+          - result.code ShouldEqual 0
+      - name: Force delete the {{ .value.kind }} key
+        type: okms-cmd
+        range:
+          - keyId: "{{ .Create-Keys.rsaKeyId }}"
+            kind: RSA
+          - keyId: "{{ .Create-Keys.ecKeyId }}"
+            kind: ECDSA
+        args: keys delete {{ .value.keyId }} --force
+        assertions:
+          - result.code ShouldEqual 0
+
+  - name: Cleanup Domain
+    steps:
+      - name: List all keys
+        type: okms-cmd
+        args: keys ls
+        assertions:
+          - result.code ShouldEqual 0
+        vars:
+          allKeys:
+            from: result.systemoutjson.objects_list
+      - name: Force delete {{ .value.type }} key {{ .value.name }}
+        type: okms-cmd
+        range: "{{.allKeys}}"
+        args: keys delete {{ .value.id }} --force
+        assertions:
+          - result.code ShouldEqual 0
